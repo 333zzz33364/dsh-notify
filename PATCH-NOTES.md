@@ -192,6 +192,50 @@ DSH 升级把资源重新打成 `resources\app.asar`，`main.js` 那一段就没
 **要恢复任务栏图标那块小徽标**：得动 `app.asar`（解包 → 在 `createMainWindow` 里贴回那段补丁 + 把
 `assets/badge/*.png` 放到 `app` 目录 → 重打包）。改坏了 DSH 起不来，单开一轮再评估。
 
+## 弹窗与数字拆成两个开关（2026-12-04）
+
+**为什么改**：原来「数字」能单独关（`badge.enabled` 不记账 / `badge.digits` 只记账不画），但「弹窗」没有自己的
+开关——它跟总开关、每个对话的开关绑在一条链上（`settings-api.js` 的 `/completions/claim` 用
+`cfg.enabled && sessionEnabled`，`index.js` 的 `notify()` 用同一判据提前 return）。所以想「只留数字、不要弹窗」
+做不到：一关总开关，数字也不涨了。
+
+**改法**：新增 `badge.popup`（默认 `true`），只管「弹不弹」，不碰记账。
+
+- `lib/runtime-config.js`：`EDITABLE` 加 `'badge.popup': 'boolean'`（热生效，跟其它 `badge.*` 一样）
+- `lib/index.js`：`DEFAULTS.badge.popup` + schema；`notify()` 的 `badge.complete(..., enabled, popup)` 传第三参
+- `lib/badge.js`：`complete(event, countUnread, queuePopup)`；`queuePopup === false` 时只 `countUp`，不写
+  `completions` 的 pending 记录 —— 数照涨，桌面壳轮询时没有东西可领
+- `lib/settings-api.js`：`/completions/claim` 的 `canNotify` 和 `/completions/show` 都加上 `popup !== false`
+  （关掉之后，队列里积压的旧项也会被标 `suppressed`）；`GET /badge` 快照返回 `popup`
+- `lib/client.js`：设置页「未读数字」段加一行「任务完成时弹窗」
+
+**效果**：弹窗关 → 记账、画徽章、标题前缀都还在，只是不弹系统通知；额外通道和语音照旧（`notify()` 里补了
+一次 `sendBackgroundChannels`，因为弹窗开着时它们本来靠壳回执后触发），要一起静音就关 `turnEnd.extraChannels`
+和 `sapi.enabled`。反过来 `badge.enabled: false` + `badge.popup: true` 就是「只弹窗不要数字」。确认类通知
+（需要人工确认 / 超时升级）两个开关都不管，照发 —— 那是真的有人在等回话。
+
+**验证**：`scripts/smoke.mjs` 44 项、`scripts/smoke-completions.mjs` 9 项、`scripts/smoke-client.mjs` 13 项全过；
+另写了 `工作\临时\verify-notify-popup-20261204.mjs` 直接打 `badge.js`，覆盖「popup 关 → 数涨但没有 pending」
+「只弹窗不要数（enabled=false、popup=true）」「claim 只拿到该弹的那条」三种组合。
+
+## 设置页改标签式（2026-12-04）
+
+**为什么改**：原来九个可折叠段一屏列到底，主开关、数字、语音、记录混在一起；想找「未读数字」里那一行得先
+滚下去、再点开折叠。九个段的折叠状态还各记各的，进来看不到全貌。
+
+**改法**（只动 `lib/client.js`）：
+
+- 新增 `TABS`（`开关 / 未读数字 / 提醒时机 / 语音 / 通知外观 / 记录与测试`）与 `标签栏` 组件；
+  标签横排、窄了横向滚动、选中的压一条蓝线，`localStorage['dsh-notify-tab']` 记住上次停在哪
+- 每段改成 `标签 === 'x' ? h(段, {...}) : null` 条件渲染：切标签只挂载当前页，不渲染的段连输入框都不建
+- `段` 组件：默认展开（标签已分流一次），localStorage key 换成 `dsh-notify-open:v2:` 让旧的折叠状态失效；
+  新增 `bare` 模式——标签名已经说明这块是什么的（未读数字 / 语音 / 通知外观）就不再重复一个小节标题
+- 「范围」并进「开关」标签，「存在哪」并进「记录与测试」，其余一一对应
+
+**验证**：`scripts/smoke-client.mjs` 新增一条用例（六个标签的名字与顺序、默认停在「开关」、切到「数字」只剩
+未读数字一段、切到「提醒」出两段、未读数字里确实有「任务完成时弹窗」这一行），14 项全过。渲染靠 vm 里的
+最小 React 运行时跑函数组件，不是真浏览器 —— 版式（换行、滚动、蓝线位置）还得人眼看一眼。
+
 ## 边界
 
 - 设置页只写白名单字段（见 `EDITABLE`），越界数字被夹住，非法枚举丢弃，`http.channels` 一类不允许从界面改

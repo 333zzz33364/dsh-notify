@@ -97,14 +97,18 @@ build of the desktop shell has no dsh-notify integration (no `setOverlayIcon`, n
 `/api/dsh-notify/badge` in `app.asar`), so that corner badge is empty. Closing that gap means repacking
 `app.asar`; the digit images in `assets/badge/*.png` are still there to reuse.
 
-- `GET /api/dsh-notify/badge` → `{ count, at, lastReason, epoch, enabled, digits, banner, max, file }`
+- `GET /api/dsh-notify/badge` → `{ count, at, lastReason, epoch, enabled, digits, popup, banner, max, file }`
 - `POST /api/dsh-notify/badge/clear` → zero it; `epoch` keeps growing so clients can spot the change
 
-`badge.banner: false` gives you "number only": a turn-end is counted and returns before any channel runs, so
-no toast, no voice, no webhook. Confirmation notices ignore that switch — those are someone actually waiting
-for an answer.
+`badge.popup: false` gives you "number only": the turn-end is still counted and drawn, but no pending delivery
+record is written, so the desktop shell has nothing to claim and no toast appears. Voice and other configured
+channels are not covered by this switch — disable `turnEnd.extraChannels` / `sapi.enabled` for those.
+Confirmation notices ignore that switch — those are someone actually waiting for an answer.
 
 `badge.digits: false` counts without drawing: no chip, no title prefix, the number still grows in the file.
+
+`badge.banner` is the legacy banner switch read by older desktop shells; the desktop host now forces it to
+`false` and leaves the "should it pop" decision to `badge.popup` and `turnEnd.extraChannels`.
 
 ## Channels
 
@@ -159,7 +163,8 @@ approval  → 【需要人工确认】npm
 | `sessionDefault` | `true` | default for new sessions; each session can be overridden in settings |
 | `badge.enabled` | `true` | turn-end bumps an unread count |
 | `badge.digits` | `true` | draw it (sidebar chip + title prefix); `false` = count without drawing |
-| `badge.banner` | `true` | `false` = count only: no toast, no voice, no webhook for turn-end |
+| `badge.popup` | `true` | pop a system toast on turn-end; `false` = number only, no toast (voice/channels have their own switches) |
+| `badge.banner` | `true` | legacy desktop banner switch (deprecated): forced `false` on the desktop host, use `badge.popup` |
 | `badge.max` | `99` | display cap, drawn as `99+` above it |
 | `turnEnd.reasons` | `[completed, error, blocked, max-tokens]` | trigger whitelist; explicit `[]` disables this trigger |
 | `turnEnd.cooldownMs` | `15000` | quiet window after turn end (ms); a new turn inside it cancels |

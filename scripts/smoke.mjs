@@ -302,7 +302,7 @@ await test('http：4xx 不重试、5xx 重试（经队列）', async () => {
   }
 })
 
-await test('触发源1：turn/end 冷却去抖 + 白名单 + 根会话过滤', async () => {
+await test('触发源1：turn/end 即时通知 + 白名单 + 根会话过滤', async () => {
   const ctx = fakeCtx()
   const got = []
   const notify = (kind, detail, options) => got.push({ kind, detail, options })
@@ -317,23 +317,23 @@ await test('触发源1：turn/end 冷却去抖 + 白名单 + 根会话过滤', a
   const t0 = Date.now()
   ctx.emit('session/event', root, ev('turn/start', { turn: 1 }, t0))
   ctx.emit('session/event', root, ev('turn/end', { turn: 1, reason: { kind: 'completed' } }, t0 + 60_000))
-  assert.equal(got.length, 0, '冷却窗口内不应发送')
+  assert.equal(got.length, 1, '纯文本立即通知')
   ctx.emit('session/event', root, ev('turn/start', { turn: 2 }, t0 + 61_000))
   ctx.emit('session/event', root, ev('turn/end', { turn: 2, reason: { kind: 'aborted' } }, t0 + 62_000))
   ctx.advance(2_000)
-  assert.equal(got.length, 0, 'aborted 不在默认白名单')
+  assert.equal(got.length, 1, 'aborted 不在默认白名单')
   ctx.emit('session/event', sub, ev('turn/start', { turn: 1 }, t0))
   ctx.emit('session/event', sub, ev('turn/end', { turn: 1, reason: { kind: 'completed' } }, t0 + 5_000))
   ctx.advance(2_000)
-  assert.equal(got.length, 0, 'subagent 子会话不发')
+  assert.equal(got.length, 1, 'subagent 子会话不发')
   ctx.emit('session/event', root, ev('turn/start', { turn: 3 }, t0))
   ctx.emit('session/event', root, ev('tool/call', { turn: 3, step: 1, callId: 'c1', name: 'bash' }, t0 + 1_000))
   ctx.emit('session/event', root, ev('turn/end', { turn: 3, reason: { kind: 'error' } }, t0 + 30_000))
   ctx.advance(2_000)
-  assert.equal(got.length, 1)
-  assert.equal(got[0].kind, 'turn-end')
-  assert.equal(got[0].detail.kind, 'error')
-  assert.equal(got[0].detail.duration, '30s')
+  assert.equal(got.length, 2)
+  assert.equal(got[1].kind, 'turn-end')
+  assert.equal(got[1].detail.kind, 'error')
+  assert.equal(got[1].detail.duration, '30s')
   dispose()
 })
 
@@ -625,7 +625,7 @@ await test('触发源2：确认超时升级（priority）+ 决定到达撤定时
   dispose()
 })
 
-await test('触发源1：turn/end 后立即 dispose 补发通知（headless 退出场景）', () => {
+await test('触发源1：turn/end 后立即 dispose 保持单次通知（headless 退出场景）', () => {
   const ctx = fakeCtx()
   const got = []
   const notify = (kind, detail, options) => got.push({ kind, detail, options })
@@ -639,44 +639,31 @@ await test('触发源1：turn/end 后立即 dispose 补发通知（headless 退�
   ctx.emit('session/event', root, ev('turn/start', { turn: 1 }, t0))
   ctx.emit('session/event', root, ev('tool/call', { turn: 1, step: 1, callId: 'c1', name: 'bash' }, t0 + 1_000))
   ctx.emit('session/event', root, ev('turn/end', { turn: 1, reason: { kind: 'completed' } }, t0 + 42_000))
-  assert.equal(got.length, 0, '冷却窗口（60s）内不应发送')
-  dispose() // 进程退出：冷却等待无意义，必须补发
-  assert.equal(got.length, 1, 'dispose 应补发待发通知')
+  assert.equal(got.length, 1, '完成立即发送')
+  dispose()
+  assert.equal(got.length, 1, '卸载时不重复发送')
   assert.equal(got[0].kind, 'turn-end')
   assert.equal(got[0].detail.kind, 'completed')
   assert.equal(got[0].detail.duration, '42s')
 })
 
-await test('触发源1：requireTools 静默纯对话轮 + minIntervalMs 限流', async () => {
+await test('触发源1：相邻轮次、纯文本和不同会话各发一次，重复投递静默', () => {
   const ctx = fakeCtx()
   const got = []
-  const notify = (kind, detail) => got.push({ kind, detail })
   const dispose = installTurnEndTrigger(ctx, {
-    turnEnd: { reasons: ['completed'], cooldownMs: 0, minIntervalMs: 600_000, requireTools: true },
-    rootOnly: true,
-  }, { notify, isRootSession: () => true })
-  const session = mkSession('s1')
-  const t0 = Date.now()
-
-  // 纯对话轮：没碰工具 → 静默
-  ctx.emit('session/event', session, ev('turn/start', { turn: 1 }, t0))
-  ctx.emit('session/event', session, ev('turn/end', { turn: 1, reason: { kind: 'completed' } }, t0 + 1_000))
-  ctx.advance(0)
-  assert.equal(got.length, 0, '没碰工具的轮次不通知')
-
-  // 干活轮：有 tool/call → 发
-  ctx.emit('session/event', session, ev('turn/start', { turn: 2 }, t0))
-  ctx.emit('session/event', session, ev('tool/call', { turn: 2, step: 1, callId: 'c1', name: 'bash' }, t0 + 500))
-  ctx.emit('session/event', session, ev('turn/end', { turn: 2, reason: { kind: 'completed' } }, t0 + 2_000))
-  ctx.advance(0)
-  assert.equal(got.length, 1, '干活轮应通知')
-
-  // 最小间隔内再来一轮：不重复弹
-  ctx.emit('session/event', session, ev('turn/start', { turn: 3 }, t0))
-  ctx.emit('session/event', session, ev('tool/call', { turn: 3, step: 1, callId: 'c2', name: 'bash' }, t0 + 500))
-  ctx.emit('session/event', session, ev('turn/end', { turn: 3, reason: { kind: 'completed' } }, t0 + 3_000))
-  ctx.advance(0)
-  assert.equal(got.length, 1, '最小间隔内不重复弹')
+    turnEnd: { reasons: ['completed'], requireTools: true, cooldownMs: 60_000, minIntervalMs: 60_000 },
+  }, { notify: (_, d) => got.push([d.session.id, d.turnId]), isRootSession: () => true })
+  const a = mkSession('s1'), b = mkSession('s2')
+  const finish = (session, turn, time = 102) => ctx.emit('session/event', session,
+    ev('turn/end', { turn, reason: { kind: 'completed' } }, time))
+  finish(a, 1)
+  finish(a, 1)
+  finish(a, 2)
+  finish(a, 1)
+  finish(b, 1)
+  finish(b, undefined, 103)
+  finish(b, undefined, 103)
+  assert.deepEqual(got, [['s1','1'], ['s1','2'], ['s2','1'], ['s2','time-103']])
   dispose()
 })
 
@@ -708,7 +695,7 @@ await test('触发源1：sources 只放行本人发起的轮次（定时/QQ桥�
   dispose()
 })
 
-await test('触发源1：任务还在跑（有后台 job / goal 未收尾）时不通知', async () => {
+await test('触发源1：后台 job / goal 与本轮完成互相独立', async () => {
   const ctx = fakeCtx()
   const got = []
   const notify = (kind, detail) => got.push({ kind, detail })
@@ -720,12 +707,12 @@ await test('触发源1：任务还在跑（有后台 job / goal 未收尾）时�
   const session = mkSession('s1')
   const t0 = Date.now()
 
-  // 还有 job 在跑：这一轮结束也不算完成
+  // job 仍在跑，本轮也已结束
   ctx.emit('session/event', session, ev('turn/start', { turn: 1 }, t0))
   ctx.emit('session/event', session, ev('tool/call', { turn: 1, step: 1, callId: 'c1', name: 'pwsh' }, t0 + 500))
   ctx.emit('session/event', session, ev('turn/end', { turn: 1, reason: { kind: 'completed' } }, t0 + 1_000))
   ctx.advance(0)
-  assert.equal(got.length, 0, '后台任务没结束就不提醒')
+  assert.equal(got.length, 1, '本轮结束立即提醒')
 
   // job 结束后的下一轮：正常发
   busy = false
@@ -733,7 +720,7 @@ await test('触发源1：任务还在跑（有后台 job / goal 未收尾）时�
   ctx.emit('session/event', session, ev('tool/call', { turn: 2, step: 1, callId: 'c2', name: 'pwsh' }, t0 + 2_500))
   ctx.emit('session/event', session, ev('turn/end', { turn: 2, reason: { kind: 'completed' } }, t0 + 3_000))
   ctx.advance(0)
-  assert.equal(got.length, 1, '任务收尾后应提醒')
+  assert.equal(got.length, 2, '下一轮独立提醒')
   dispose()
 })
 
@@ -805,7 +792,7 @@ await test('网观看护：只拉 loopback、只认配了命令的通道、按�
   assert.deepEqual(due, [])
 })
 
-await test('触发源1：冷却窗口内出现新 turn/start 后 dispose 不补发', () => {
+await test('触发源1：新 turn/start 和 dispose 均不撤销上一轮提醒', () => {
   const ctx = fakeCtx()
   const got = []
   const notify = (kind, detail) => got.push({ kind, detail })
@@ -818,9 +805,9 @@ await test('触发源1：冷却窗口内出现新 turn/start 后 dispose 不补�
   const t0 = Date.now()
   ctx.emit('session/event', root, ev('turn/start', { turn: 1 }, t0))
   ctx.emit('session/event', root, ev('turn/end', { turn: 1, reason: { kind: 'completed' } }, t0 + 42_000))
-  ctx.emit('session/event', root, ev('turn/start', { turn: 2 }, t0 + 43_000)) // 取消待发
+  ctx.emit('session/event', root, ev('turn/start', { turn: 2 }, t0 + 43_000))
   dispose()
-  assert.equal(got.length, 0, '待发已被新 turn/start 取消，dispose 不应补发')
+  assert.equal(got.length, 1, '快速追问不撤销前一轮通知')
 })
 
 await test('触发源2：approval 挂起未决时 dispose 补发 escalation', () => {
@@ -1120,20 +1107,22 @@ await test('notify-tool：execute 校验参数并入队，子会话静默，缺 
 // ---------------------------------------------------------------------------
 // badge：未读数字（数在 host 记，画在浏览器半端；这里验记账那半边）
 // ---------------------------------------------------------------------------
-await test('badge：bump 记原因、clear 只涨 epoch、老文件与坏文件都能读', async () => {
+await test('badge：bump 按会话分开记、clear/clearCount/clearAll 各清各的、老文件与坏文件都能读', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsh-notify-badge-'))
   const previous = process.env.DSH_HOME
   process.env.DSH_HOME = home
   try {
     const store = createBadgeStore()
-    assert.deepEqual(store.snapshot(), { count: 0, at: 0, lastReason: '', epoch: 0 })
+    assert.deepEqual(store.snapshot(), { count: 0, at: 0, lastReason: '', epoch: 0, sessions: {} })
 
-    assert.equal(store.bump('completed'), 1)
-    assert.equal(store.bump('error'), 2)
+    assert.equal(store.bump('completed', 'session-a'), 1)
+    assert.equal(store.bump('error', 'session-a'), 2)
+    assert.equal(store.bump('completed', 'session-b'), 3)
     const after = store.snapshot()
-    assert.equal(after.count, 2)
-    assert.equal(after.lastReason, 'error')
-    assert.equal(after.epoch, 2)
+    assert.equal(after.count, 3)
+    assert.equal(after.lastReason, 'completed')
+    assert.equal(after.epoch, 3)
+    assert.deepEqual(after.sessions, { 'session-a': 2, 'session-b': 1 })
 
     // 落盘能原样读回（模拟重启 DSH 后数字还在）
     assert.deepEqual(createBadgeStore().snapshot(), after)
@@ -1141,14 +1130,27 @@ await test('badge：bump 记原因、clear 只涨 epoch、老文件与坏文件�
     // 老版本只写 count/at：读的时候补空字段，数不丢
     writeFileSync(store.path(), JSON.stringify({ count: 7, at: 123 }), 'utf8')
     const legacy = createBadgeStore()
-    assert.deepEqual(legacy.snapshot(), { count: 7, at: 123, lastReason: '', epoch: 0 })
+    assert.deepEqual(legacy.snapshot(), { count: 7, at: 123, lastReason: '', epoch: 0, sessions: {} })
 
-    // 清零：count 归 0、原因清空，epoch 继续涨（客户端靠它判断「变过了」）
-    assert.equal(legacy.clear(), 0)
-    const cleared = legacy.snapshot()
-    assert.equal(cleared.count, 0)
-    assert.equal(cleared.lastReason, '')
-    assert.equal(cleared.epoch, 1)
+    // clearCount：只清任务栏那个总数，原因清空，epoch 继续涨（桌面壳走这条，会话行留着）
+    assert.equal(legacy.clearCount(), 0)
+    const countOnly = legacy.snapshot()
+    assert.equal(countOnly.count, 0)
+    assert.equal(countOnly.lastReason, '')
+    assert.equal(countOnly.epoch, 1)
+
+    // 按会话清：只减掉那一个，别的会话不受影响
+    legacy.bump('completed', 'session-a')
+    legacy.bump('completed', 'session-a')
+    legacy.bump('completed', 'session-b')
+    legacy.clear('session-a')
+    const one = legacy.snapshot()
+    assert.equal(one.count, 1)
+    assert.deepEqual(one.sessions, { 'session-b': 1 })
+
+    // clearAll：总数与会话全清
+    assert.equal(legacy.clearAll(), 0)
+    assert.deepEqual(legacy.snapshot().sessions, {})
 
     // 坏文件当 0，不抛
     writeFileSync(store.path(), '{ 这不是 JSON', 'utf8')

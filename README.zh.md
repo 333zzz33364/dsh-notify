@@ -17,6 +17,7 @@ DeepSeek Harness（dsh）任务监控通知插件。agent 跑任务时，把关�
 - **改完不用重启**：设置写进 `$DSH_HOME/dsh-notify/ui-config.json`，读配置时用 `Proxy` 现合并，立刻生效。通道列表和 `tools.notify.enabled` 仍要重启（通道对象是启动时建的）。
 - **能改什么**：五个 `turn/end` 触发原因、提醒前等几秒、同一对话最少隔几秒、这轮没干活就不提醒、只提醒你发起的、带不带正文、审批提醒、提问提醒、超时升级、语音模板 / 音色 / 排队方式、只提醒主会话。全部过白名单——越界数字夹住、不认识的键丢掉、文件坏了当「没覆盖」。
 - **通知开关**：总开关、新对话默认、以及**按对话单独开关**（设置页列出最近 30 个对话，一个一行；**已归档的对话不列**；点进去一句没说就走的空对话也不列）。会话级的写在 `$DSH_HOME/dsh-notify/sessions.json`，和 `ui-config.json` 分开存，所以「恢复默认」不会顺手清掉每个对话的开关。
+- **面板结构**：设置页按标签分「开关 / 未读数字 / 提醒时机 / 语音 / 通知外观 / 记录与测试」六页，标签横排在顶部，上次停在哪个标签会记住。
 - **接口**：`/api/dsh-notify/{config,reset,test,status,sessions}`，用 `ctx.inject(['webServer'])` 挂载，headless 部署完全不受影响。
 - **网关体检**：`status` 和「发一条测试通知」会去探本机 HTTP 通道的 `/health`，本机中转进程死了会显示「没在跑」，而不是悄悄把通知吞掉。
 - **网关看护**（`http.supervisor`）：配了 `commands` 之后，看护会隔一段时间探一次本机通道的 `/health`，掉了就按命令拉起来（带冷却，不会疯狂重试）。只照看 loopback 地址。启动命令要能让新进程脱离 DSH——Windows 上用 `wscript.exe` 跑一个 vbs 最稳；直接 `spawn` PowerShell 加 detached 会因为拿不到控制台而让 WinRT toast 初始化失败。
@@ -102,13 +103,17 @@ per-session 挂起表 + `ctx.timeout()` 定时器（effect 管理，插件销毁
 dsh-notify 的集成（`app.asar` 里既没有 `setOverlayIcon`，也没有轮询 `/api/dsh-notify/badge` 的代码），
 所以那块小徽标是空的。真要补得解包重打 `app.asar`，`assets/badge/*.png` 那套数字图还在，可以复用。
 
-- `GET /api/dsh-notify/badge` → `{ count, at, lastReason, epoch, enabled, digits, banner, max, file }`
+- `GET /api/dsh-notify/badge` → `{ count, at, lastReason, epoch, enabled, digits, popup, banner, max, file }`
 - `POST /api/dsh-notify/badge/clear` → 清零，`epoch` 继续涨（客户端靠它判断「变过了」）
 
-`badge.banner: false` 就是「只亮数字」：turn 结束记完数就返回，不弹窗、不发语音、不推通道。确认类通知
-不受这个开关影响——那是真的有人在等你回话。
+`badge.popup: false` 就是「只亮数字」：turn 结束照常记账、照常画徽章，但不写待投递记录，桌面壳领取时没有东西可弹。
+语音和其它已配置通道不在这个开关里——要一起静音就把「同时发送到其他已配置通道」和 `sapi.enabled` 也关掉。
+确认类通知不受这个开关影响——那是真的有人在等你回话。
 
 `badge.digits: false` 只记账不画：徽章和标题前缀都不出现，数照样在文件里涨。
+
+`badge.banner` 是旧版桌面壳读的横幅开关，已被 `badge.popup` 取代；桌面宿主下插件会把它写死成 `false`，
+把「要不要弹」统一交给 `badge.popup` 和 `turnEnd.extraChannels`。
 
 ## 通道
 
@@ -163,7 +168,8 @@ spawn **powershell.exe**（Windows PowerShell 5.1，不是 pwsh）`-NoProfile -N
 | `sessionDefault` | `true` | 新对话默认是否通知；单个对话可在设置页覆盖 |
 | `badge.enabled` | `true` | turn 结束时累加未读数 |
 | `badge.digits` | `true` | 在界面上画出来（侧栏徽章 + 标题前缀）；`false` = 只记账不画 |
-| `badge.banner` | `true` | `false` = 只亮数字：不弹窗、不发语音、不推通道 |
+| `badge.popup` | `true` | turn 结束时弹系统通知；`false` = 只亮数字，不弹窗（语音和其它通道另有关开） |
+| `badge.banner` | `true` | 旧版桌面壳的横幅开关（已弃用）：桌面宿主下恒为 `false`，用 `badge.popup` 代替 |
 | `badge.max` | `99` | 显示上限，超过画成「99+」 |
 | `turnEnd.reasons` | `[completed, error, blocked, max-tokens]` | 触发白名单；显式 `[]` 关闭本触发源 |
 | `turnEnd.cooldownMs` | `15000` | 结束后等多久再发（ms，`0` = 立刻）。等待期间来了新 turn 就取消 |
